@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+
+# Test artifacts
+coverage/
+.vitest/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Env and secrets — nothing in this repo should ever need them, but not by accident
+.env
+.env.*
+!.env.example
+
+# Local scratch
+scratch/
+*.local.md
