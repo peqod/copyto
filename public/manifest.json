@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "CopyTo",
+  "version": "0.0.1",
+  "description": "Clip what you read. Write what you thought. Plain Markdown on your own disk.",
+
+  "permissions": ["contextMenus", "storage", "activeTab", "scripting"],
+
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+
+  "action": {
+    "default_title": "Open CopyTo"
+  },
+
+  "commands": {
+    "capture-selection": {
+      "suggested_key": { "default": "Ctrl+Shift+S" },
+      "description": "Save the current selection to CopyTo"
+    }
+  }
+}
