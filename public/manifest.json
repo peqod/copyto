@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "CopyTo",
   "version": "0.0.1",
+  "minimum_chrome_version": "120",
   "description": "Clip what you read. Write what you thought. Plain Markdown on your own disk.",
 
   "permissions": ["contextMenus", "storage", "activeTab", "scripting"],

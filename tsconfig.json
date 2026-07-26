@@ -5,7 +5,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": ["chrome", "node", "vite/client"],
+    "types": ["chrome", "node", "vite/client", "@types/wicg-file-system-access"],
 
     "strict": true,
     "noUncheckedIndexedAccess": true,

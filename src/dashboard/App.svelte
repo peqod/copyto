@@ -1,48 +1,407 @@
 <script lang="ts">
-  import { FORMAT_VERSION } from '../core/format';
+  import { onMount } from 'svelte';
+  import type { FeedProjection, RuntimeMessage } from '../core/artifact';
+  import { database } from '../core/database';
+  import {
+    drainPendingCaptures,
+    getVaultHandle,
+    reconcileFeed,
+    requestVaultPermission,
+    setVaultHandle,
+    vaultPermission,
+  } from '../core/vault';
+
+  let loading = true;
+  let busy = false;
+  let vault: FileSystemDirectoryHandle | undefined;
+  let permission: PermissionState | 'missing' = 'missing';
+  let pending = 0;
+  let quotes: FeedProjection[] = [];
+  let warning = '';
+  let error = '';
+
+  onMount(() => {
+    const listener = (message: RuntimeMessage) => {
+      if (message.type === 'vault:changed') void refresh();
+    };
+    chrome.runtime.onMessage.addListener(listener);
+    void initialize();
+    return () => chrome.runtime.onMessage.removeListener(listener);
+  });
+
+  async function initialize(): Promise<void> {
+    try {
+      quotes = await database.listFeed();
+      await refresh();
+    } catch (cause) {
+      error = messageFor(cause);
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function refresh(): Promise<void> {
+    error = '';
+    warning = '';
+    vault = await getVaultHandle(database);
+    pending = await database.countPending();
+    if (!vault) {
+      permission = 'missing';
+      return;
+    }
+
+    permission = await vaultPermission(vault);
+    if (permission !== 'granted') return;
+    await drainAndReconcile();
+  }
+
+  async function chooseVault(): Promise<void> {
+    busy = true;
+    error = '';
+    try {
+      const selected = await window.showDirectoryPicker({ id: 'copyto-vault', mode: 'readwrite' });
+      await setVaultHandle(selected, database);
+      vault = selected;
+      permission = 'granted';
+      await drainAndReconcile();
+    } catch (cause) {
+      if (!(cause instanceof DOMException && cause.name === 'AbortError'))
+        error = messageFor(cause);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function reconnect(): Promise<void> {
+    if (!vault) return;
+    busy = true;
+    error = '';
+    try {
+      permission = await requestVaultPermission(vault);
+      if (permission === 'granted') await drainAndReconcile();
+      else error = 'CopyTo still does not have permission to write to this folder.';
+    } catch (cause) {
+      error = messageFor(cause);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function drainAndReconcile(): Promise<void> {
+    if (!vault) return;
+    const drained = await drainPendingCaptures(database);
+    pending = drained.pending;
+    if (drained.error) error = drained.error;
+    const reconciled = await reconcileFeed(vault, database);
+    quotes = reconciled.quotes;
+    if (reconciled.malformedBlocks > 0) {
+      const suffix = reconciled.malformedBlocks === 1 ? '' : 's';
+      warning =
+        String(reconciled.malformedBlocks) +
+        ' malformed CopyTo block' +
+        suffix +
+        ' could not be indexed. Your files were not changed.';
+    }
+    if (pending === 0) await chrome.action.setBadgeText({ text: '' });
+  }
+
+  function displayDate(value: string): string {
+    const date = new Date(value);
+    return Number.isNaN(date.valueOf())
+      ? value
+      : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(
+          date,
+        );
+  }
+
+  function sourceDomain(value: string): string {
+    try {
+      return new URL(value).hostname;
+    } catch {
+      return value;
+    }
+  }
+
+  function messageFor(cause: unknown): string {
+    return cause instanceof Error
+      ? cause.message
+      : 'Something went wrong while accessing the vault.';
+  }
 </script>
 
+<svelte:head><title>CopyTo</title></svelte:head>
+
+<header>
+  <div class="header-inner">
+    <div>
+      <h1>CopyTo</h1>
+      <p>Quotes kept as Markdown on your disk.</p>
+    </div>
+    {#if vault}
+      <button class="secondary" onclick={chooseVault} disabled={busy}>Change vault</button>
+    {/if}
+  </div>
+</header>
+
 <main>
-  <h1>CopyTo</h1>
-  <p>Scaffold only. No capture, no vault, nothing saved yet.</p>
-  <p class="meta">Vault format v{FORMAT_VERSION}</p>
+  {#if loading}
+    <p class="muted">Opening your vault…</p>
+  {:else if permission === 'missing'}
+    <section class="setup">
+      <p class="eyebrow">One-time setup</p>
+      <h2>Choose your Markdown vault</h2>
+      <p>
+        CopyTo will append selected quotes to dated notes in this folder. The folder handle stays in
+        this browser.
+      </p>
+      {#if pending > 0}<p class="pending">
+          {pending} capture{pending === 1 ? '' : 's'} waiting.
+        </p>{/if}
+      <button onclick={chooseVault} disabled={busy}>{busy ? 'Opening…' : 'Choose vault'}</button>
+    </section>
+  {:else if permission !== 'granted'}
+    <section class="setup">
+      <p class="eyebrow">Vault access needed</p>
+      <h2>Reconnect {vault?.name}</h2>
+      <p>Chrome needs your confirmation before CopyTo can resume writing to this folder.</p>
+      {#if pending > 0}<p class="pending">
+          {pending} capture{pending === 1 ? '' : 's'} waiting safely.
+        </p>{/if}
+      <button onclick={reconnect} disabled={busy}
+        >{busy ? 'Reconnecting…' : 'Reconnect vault'}</button
+      >
+    </section>
+  {:else}
+    <section class="vault-status" aria-label="Vault status">
+      <span><span class="dot"></span>{vault?.name}</span>
+      <span>{quotes.length} quote{quotes.length === 1 ? '' : 's'}</span>
+      {#if pending > 0}<span class="pending">{pending} pending</span>{/if}
+    </section>
+
+    {#if quotes.length === 0}
+      <section class="empty">
+        <h2>Your inbox is empty</h2>
+        <p>
+          Select text on a web page, then use Ctrl+Shift+S or “Save quote to CopyTo” from the
+          context menu.
+        </p>
+      </section>
+    {:else}
+      <section class="feed" aria-label="Saved quotes">
+        {#each quotes as quote (quote.id)}
+          <article>
+            <blockquote>{quote.text}</blockquote>
+            <footer>
+              <a href={quote.sourceUrl} target="_blank" rel="noreferrer noopener"
+                >{quote.sourceTitle}</a
+              >
+              <span>{sourceDomain(quote.sourceUrl)} · {displayDate(quote.capturedAt)}</span>
+              <span>{quote.fileName}</span>
+            </footer>
+          </article>
+        {/each}
+      </section>
+    {/if}
+  {/if}
+
+  {#if warning}<p class="notice warning" role="status">{warning}</p>{/if}
+  {#if error}<p class="notice error" role="alert">{error}</p>{/if}
 </main>
 
 <style>
+  :global(*) {
+    box-sizing: border-box;
+  }
   :global(body) {
     margin: 0;
-    font-family: system-ui, sans-serif;
+    background: #f7f5f0;
+    color: #25231f;
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
     line-height: 1.5;
   }
-
+  header {
+    border-bottom: 1px solid #ded9ce;
+    background: #fffdf8;
+  }
+  .header-inner,
   main {
-    max-width: 40rem;
+    width: min(48rem, calc(100% - 2rem));
     margin: 0 auto;
-    padding: 3rem 1.5rem;
   }
-
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: 1.5rem;
+  .header-inner {
+    min-height: 6rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
   }
-
+  h1,
+  h2,
   p {
-    margin: 0 0 0.5rem;
+    margin-top: 0;
   }
-
-  .meta {
-    color: #666;
-    font-size: 0.875rem;
+  h1 {
+    margin-bottom: 0.1rem;
+    font:
+      700 1.45rem/1.2 Georgia,
+      serif;
   }
-
+  header p {
+    margin: 0;
+    color: #706b62;
+    font-size: 0.9rem;
+  }
+  main {
+    padding: 2rem 0 4rem;
+  }
+  button {
+    border: 0;
+    border-radius: 0.45rem;
+    padding: 0.7rem 1rem;
+    background: #2e5d46;
+    color: white;
+    font: inherit;
+    font-weight: 650;
+    cursor: pointer;
+  }
+  button.secondary {
+    border: 1px solid #cbc4b7;
+    background: transparent;
+    color: #49443c;
+  }
+  button:disabled {
+    cursor: wait;
+    opacity: 0.65;
+  }
+  .setup,
+  .empty {
+    margin-top: 2rem;
+    padding: 2.5rem;
+    border: 1px solid #ded9ce;
+    border-radius: 0.8rem;
+    background: #fffdf8;
+  }
+  .setup {
+    max-width: 38rem;
+  }
+  .setup p:not(.eyebrow, .pending) {
+    color: #625d54;
+  }
+  .eyebrow {
+    margin-bottom: 0.5rem;
+    color: #2e5d46;
+    font-size: 0.75rem;
+    font-weight: 750;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .pending {
+    color: #9a4d06;
+    font-weight: 650;
+  }
+  .vault-status {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem 1.25rem;
+    margin-bottom: 1rem;
+    color: #706b62;
+    font-size: 0.85rem;
+  }
+  .dot {
+    display: inline-block;
+    width: 0.55rem;
+    height: 0.55rem;
+    margin-right: 0.4rem;
+    border-radius: 50%;
+    background: #2f8c57;
+  }
+  .feed {
+    display: grid;
+    gap: 0.9rem;
+  }
+  article {
+    padding: 1.4rem 1.5rem;
+    border: 1px solid #ded9ce;
+    border-radius: 0.65rem;
+    background: #fffdf8;
+  }
+  blockquote {
+    margin: 0 0 1rem;
+    border-left: 3px solid #9db6a7;
+    padding-left: 1rem;
+    white-space: pre-wrap;
+    font:
+      1.08rem/1.65 Georgia,
+      serif;
+  }
+  article footer {
+    display: grid;
+    gap: 0.18rem;
+    color: #777168;
+    font-size: 0.8rem;
+  }
+  article a {
+    color: #285941;
+    font-weight: 650;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.15em;
+  }
+  .notice {
+    margin-top: 1rem;
+    padding: 0.8rem 1rem;
+    border-radius: 0.4rem;
+  }
+  .warning {
+    background: #fff1d7;
+    color: #76400c;
+  }
+  .error {
+    background: #fce6e3;
+    color: #8d2820;
+  }
+  .muted,
+  .empty p {
+    color: #706b62;
+  }
+  @media (max-width: 36rem) {
+    .header-inner {
+      align-items: flex-start;
+      padding: 1.1rem 0;
+    }
+    .setup,
+    .empty {
+      padding: 1.5rem;
+    }
+  }
   @media (prefers-color-scheme: dark) {
     :global(body) {
-      background: #16161a;
-      color: #e8e8ea;
+      background: #191a18;
+      color: #ece9e1;
     }
-
-    .meta {
-      color: #9a9aa2;
+    header,
+    .setup,
+    .empty,
+    article {
+      background: #22231f;
+      border-color: #3d3e38;
+    }
+    header {
+      border-color: #3d3e38;
+    }
+    header p,
+    .setup p:not(.eyebrow, .pending),
+    .vault-status,
+    article footer,
+    .muted,
+    .empty p {
+      color: #aaa79e;
+    }
+    button.secondary {
+      border-color: #55564e;
+      color: #dedbd3;
+    }
+    article a {
+      color: #9bc7ad;
     }
   }
 </style>

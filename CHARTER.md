@@ -4,7 +4,8 @@
   precisely so that departing from it later would be visible and costly.
 
   Where the charter and a future legal structure disagree, the legal structure wins — and the intent is that the legal
-  structure will eventually say these same things in enforceable words (see Stage 4 in `Copyto.now.tokenization.md`).
+  structure will eventually say these same things in enforceable words (see Stage 4 in
+  `docs/design/Copyto.now.tokenization.md`).
 
   ## What CopyTo is
 

@@ -1,10 +1,23 @@
-// Content script entry.
-//
-// Deliberately NOT declared in manifest.json. A declared content script runs on
-// every page you visit; the spec requires activeTab with injection only after an
-// explicit user action. This file is injected on demand via
-// chrome.scripting.executeScript in WP4, which needs no manifest declaration.
+import type { RuntimeMessage, SelectionCapture } from '../core/artifact';
 
-export {};
+const sourceUrl = location.href;
+const canonicalElement = document.querySelector<HTMLLinkElement>('link[rel~="canonical"]');
+let sourceCanonical = sourceUrl;
+if (canonicalElement?.href) {
+  try {
+    const canonical = new URL(canonicalElement.href, document.baseURI);
+    if (canonical.protocol === 'http:' || canonical.protocol === 'https:')
+      sourceCanonical = canonical.href;
+  } catch {
+    // A malformed canonical URL is metadata noise; the visible page URL remains valid.
+  }
+}
 
-console.debug('CopyTo content script loaded.');
+const capture: SelectionCapture = {
+  text: window.getSelection()?.toString() ?? '',
+  sourceUrl,
+  sourceTitle: document.title,
+  sourceCanonical,
+};
+const message: RuntimeMessage = { type: 'capture:selection', capture };
+void chrome.runtime.sendMessage(message).catch(() => undefined);

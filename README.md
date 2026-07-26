@@ -1,43 +1,71 @@
-  # CopyTo
+# CopyTo
 
-  Clip what you read. Write what you thought. Keep both as plain Markdown on your own disk.
+Clip what you read. Keep it as plain Markdown on your own disk.
 
-  > **Status: pre-alpha. No working code yet.** This repo currently holds the charter, licensing, and the beginnings of the
-  > extension. Nothing is installable.
+> **Status: pre-alpha.** The first usable vertical slice captures selected text
+> into a local Markdown vault and shows saved quotes in the extension dashboard.
+> Image capture, full-article capture, commentary, and publishing are not built.
 
-  ## What it is
+## What works
 
-  A Chrome extension that saves quotes, images, and clean reader-style copies of articles into one folder you choose, as
-  portable Markdown that Obsidian, Tolaria, and similar tools index directly.
+- Choose one local vault folder through Chrome.
+- Capture selected text with `Ctrl+Shift+S` or **Save quote to CopyTo** in the
+  selection context menu.
+- Append quotes to a local `YYYY-MM-DD.md` daily note.
+- Queue captures safely when folder permission needs attention.
+- Rebuild the dashboard feed from the Markdown files on disk.
 
-  There is no account, no cloud storage, no analytics, and no remote processing. The only network requests are downloads of
-  images from pages you explicitly clip.
+CopyTo has no account, cloud storage, analytics, or remote processing. This
+slice makes no network requests.
 
-  Later, an optional publishing layer will let you share what you clipped and what you wrote about it. That is opt-in per item
-  and runs on a separate signed-in surface. **Clipped article bodies never leave your disk** — what gets published is a link and your own words.
+## Run the extension
 
-  ## Why it exists
+Requirements: Node.js 20 or newer and desktop Google Chrome 120 or newer.
 
-  Files in a folder behave differently from rows in someone else's database. The difference shows up years later, when the service shuts down and your reading history goes with it.
+```powershell
+npm ci
+npm run build
+```
 
-  CopyTo is built so you can leave. There is no format to escape and no export to request — it is already just Markdown.
+Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**,
+and select this repository's `dist/` folder.
 
-  ## Principles
+Click the CopyTo toolbar button and choose a vault folder. Then select text on
+an HTTP or HTTPS page and use the shortcut or context-menu action. Chrome may
+assign a different shortcut if `Ctrl+Shift+S` conflicts; inspect or change it at
+`chrome://extensions/shortcuts`.
 
-  See [`CHARTER.md`](CHARTER.md). Short version: your vault is yours, clipped bodies stay local, reach is never for sale, and
-  no feature is withheld from the open-source build to drive upgrades.
+## Vault format
 
-  ## Licensing
+Quotes are ordinary Markdown blockquotes surrounded by versioned HTML comment
+markers. A hidden metadata comment carries the stable artifact ID, local author
+ID, source, collection, content hash, and privacy defaults. The visible Markdown
+remains readable without CopyTo, while the markers make interrupted writes
+idempotent and let the dashboard rebuild its cache.
 
-  Per-component. See [`LICENSING.md`](LICENSING.md).
+The format is currently version 1. Old versions must remain readable after a
+future format bump.
 
-  - Extension, Claude skill, CLI, MCP server — Apache-2.0
-  - Platform server — AGPL-3.0
-  - Vault format specification — CC0
+## Development
 
-  Contributions are under the [DCO](https://developercertificate.org/) — sign off commits with `git commit -s`. There is no CLA,deliberately: it means this project cannot relicense out from under its contributors.
+```powershell
+npm run dev
+npm run typecheck
+npm test
+npm run format:check
+```
 
-  ## Contributing
+The build produces three extension bundles in `dist/`: the MV3 service worker,
+an explicitly injected content script, and the Svelte dashboard.
 
-  Early enough that there is nothing to contribute to yet. Issues and questions are welcome; pull requests will be once there
-  is a scaffold to build on.
+## Principles and design history
+
+See [CHARTER.md](CHARTER.md) for the durable product commitments and
+[LICENSING.md](LICENSING.md) for the per-component licensing model.
+
+The recovered long-form MVP, platform, licensing, and economics documents live
+under [docs/design](docs/design/README.md). They describe direction rather than
+current shipping scope.
+
+Contributions use the [Developer Certificate of Origin](https://developercertificate.org/);
+sign commits with `git commit -s`. There is no CLA.

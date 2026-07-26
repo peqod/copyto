@@ -1,0 +1,242 @@
+import {
+  INBOX_COLLECTION,
+  projectionFromArtifact,
+  type FeedProjection,
+  type PendingCapture,
+  type QuoteArtifact,
+} from './artifact';
+import { database, type CopyToStore } from './database';
+import { appendQuoteToDailyNote, parseDailyNote } from './markdown';
+
+const VAULT_HANDLE_KEY = 'vaultHandle';
+const AUTHOR_ID_KEY = 'authorId';
+const COLLECTION_KEY = 'collection';
+const DAILY_NOTE_PATTERN = /^\d{4}-\d{2}-\d{2}\.md$/u;
+const VAULT_LOCK_NAME = 'copyto-vault-writes';
+let fallbackVaultLock: Promise<void> = Promise.resolve();
+const authorIdPromises = new WeakMap<CopyToStore, Promise<string>>();
+
+export interface DrainResult {
+  saved: number;
+  pending: number;
+  needsVault: boolean;
+  needsPermission: boolean;
+  error: string | null;
+}
+
+export interface ReconcileResult {
+  quotes: FeedProjection[];
+  malformedBlocks: number;
+}
+
+export async function getOrCreateAuthorId(store: CopyToStore = database): Promise<string> {
+  const existingPromise = authorIdPromises.get(store);
+  if (existingPromise) return existingPromise;
+  const authorIdPromise = createAuthorIdIfMissing(store).catch((error: unknown) => {
+    authorIdPromises.delete(store);
+    throw error;
+  });
+  authorIdPromises.set(store, authorIdPromise);
+  return authorIdPromise;
+}
+
+export async function getVaultHandle(
+  store: CopyToStore = database,
+): Promise<FileSystemDirectoryHandle | undefined> {
+  return store.getSetting<FileSystemDirectoryHandle>(VAULT_HANDLE_KEY);
+}
+
+export async function setVaultHandle(
+  handle: FileSystemDirectoryHandle,
+  store: CopyToStore = database,
+): Promise<void> {
+  await store.setSetting(VAULT_HANDLE_KEY, handle);
+  await store.setSetting(COLLECTION_KEY, INBOX_COLLECTION);
+  await store.replaceFeed([]);
+}
+
+export async function vaultPermission(handle: FileSystemDirectoryHandle): Promise<PermissionState> {
+  return handle.queryPermission({ mode: 'readwrite' });
+}
+
+export async function requestVaultPermission(
+  handle: FileSystemDirectoryHandle,
+): Promise<PermissionState> {
+  return handle.requestPermission({ mode: 'readwrite' });
+}
+
+export function drainPendingCaptures(store: CopyToStore = database): Promise<DrainResult> {
+  return withVaultLock(() => drainPendingCapturesUnlocked(store));
+}
+
+async function drainPendingCapturesUnlocked(store: CopyToStore): Promise<DrainResult> {
+  const handle = await getVaultHandle(store);
+  const initialPending = await store.countPending();
+  if (!handle) {
+    return {
+      saved: 0,
+      pending: initialPending,
+      needsVault: true,
+      needsPermission: false,
+      error: null,
+    };
+  }
+
+  let permission: PermissionState;
+  try {
+    permission = await vaultPermission(handle);
+  } catch (error) {
+    return failure(initialPending, false, error);
+  }
+  if (permission !== 'granted') {
+    return {
+      saved: 0,
+      pending: initialPending,
+      needsVault: false,
+      needsPermission: true,
+      error: null,
+    };
+  }
+
+  let saved = 0;
+  while (true) {
+    const capture = await store.claimNext();
+    if (!capture) break;
+    try {
+      await writeQuote(handle, capture.artifact, capture.targetFileName);
+      await store.putFeed(projectionFromArtifact(capture.artifact, capture.targetFileName));
+      await store.complete(capture.id);
+      saved += 1;
+    } catch (error) {
+      const message = errorMessage(error);
+      await store.release(capture.id, message);
+      return {
+        saved,
+        pending: await store.countPending(),
+        needsVault: false,
+        needsPermission: isPermissionError(error),
+        error: message,
+      };
+    }
+  }
+
+  return {
+    saved,
+    pending: await store.countPending(),
+    needsVault: false,
+    needsPermission: false,
+    error: null,
+  };
+}
+
+export async function writeQuote(
+  directory: FileSystemDirectoryHandle,
+  artifact: QuoteArtifact,
+  fileName: string,
+): Promise<boolean> {
+  const fileHandle = await directory.getFileHandle(fileName, { create: true });
+  const file = await fileHandle.getFile();
+  const existing = await file.text();
+  const dateLabel = fileName.replace(/\.md$/u, '');
+  const update = appendQuoteToDailyNote(existing, artifact, dateLabel);
+  if (!update.appended) return false;
+
+  const writable = await fileHandle.createWritable();
+  try {
+    await writable.write(update.content);
+    await writable.close();
+  } catch (error) {
+    await writable.abort().catch(() => undefined);
+    throw error;
+  }
+  return true;
+}
+
+export function reconcileFeed(
+  directory: FileSystemDirectoryHandle,
+  store: CopyToStore = database,
+): Promise<ReconcileResult> {
+  return withVaultLock(() => reconcileFeedUnlocked(directory, store));
+}
+
+async function reconcileFeedUnlocked(
+  directory: FileSystemDirectoryHandle,
+  store: CopyToStore,
+): Promise<ReconcileResult> {
+  const quotes: FeedProjection[] = [];
+  let malformedBlocks = 0;
+
+  for await (const entry of directory.values()) {
+    if (entry.kind !== 'file' || !DAILY_NOTE_PATTERN.test(entry.name)) continue;
+    const fileHandle = entry as FileSystemFileHandle;
+    const parsed = parseDailyNote(await (await fileHandle.getFile()).text());
+    malformedBlocks += parsed.malformedBlocks;
+    for (const artifact of parsed.quotes) {
+      quotes.push(projectionFromArtifact(artifact, entry.name));
+    }
+  }
+
+  quotes.sort((left, right) => right.capturedAt.localeCompare(left.capturedAt));
+  await store.replaceFeed(quotes);
+  return { quotes, malformedBlocks };
+}
+
+export function pendingCapture(artifact: QuoteArtifact, targetFileName: string): PendingCapture {
+  return {
+    id: artifact.id,
+    artifact,
+    targetFileName,
+    enqueuedAt: artifact.capturedAt,
+    state: 'pending',
+    leaseUntil: null,
+    attempts: 0,
+    lastError: null,
+  };
+}
+
+function failure(pending: number, needsVault: boolean, error: unknown): DrainResult {
+  return {
+    saved: 0,
+    pending,
+    needsVault,
+    needsPermission: isPermissionError(error),
+    error: errorMessage(error),
+  };
+}
+
+function isPermissionError(error: unknown): boolean {
+  return (
+    error instanceof DOMException &&
+    (error.name === 'NotAllowedError' || error.name === 'SecurityError')
+  );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Unknown vault error';
+}
+
+async function createAuthorIdIfMissing(store: CopyToStore): Promise<string> {
+  const existing = await store.getSetting<string>(AUTHOR_ID_KEY);
+  if (existing) return existing;
+  const authorId = crypto.randomUUID();
+  await store.setSetting(AUTHOR_ID_KEY, authorId);
+  await store.setSetting(COLLECTION_KEY, INBOX_COLLECTION);
+  return authorId;
+}
+
+async function withVaultLock<T>(operation: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    let value!: T;
+    await navigator.locks.request(VAULT_LOCK_NAME, async () => {
+      value = await operation();
+    });
+    return value;
+  }
+
+  const result = fallbackVaultLock.then(operation, operation);
+  fallbackVaultLock = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}

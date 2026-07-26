@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 // not into the dashboard subdirectory.
 export default defineConfig({
   root: resolve(import.meta.dirname, 'src/dashboard'),
+  base: './',
   publicDir: false,
   plugins: [svelte()],
   build: {

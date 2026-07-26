@@ -22,6 +22,8 @@
     "@tsconfig/svelte": "^5.0.4",
     "@types/chrome": "^0.0.304",
     "@types/node": "^26.1.1",
+    "@types/wicg-file-system-access": "^2023.10.7",
+    "fake-indexeddb": "^6.2.5",
     "prettier": "^3.4.2",
     "prettier-plugin-svelte": "^3.3.3",
     "svelte": "^5.19.0",
