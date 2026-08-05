@@ -4,7 +4,7 @@ Clip what you read. Keep it as plain Markdown on your own disk.
 
 > **Status: pre-alpha.** The first usable vertical slice captures selected text
 > into a local Markdown vault and shows saved quotes in the extension dashboard.
-> Image capture, full-article capture, commentary, and publishing are not built.
+> Image capture, full-article capture, and publishing are not built.
 
 ## What works
 
@@ -12,6 +12,7 @@ Clip what you read. Keep it as plain Markdown on your own disk.
 - Capture selected text with `Ctrl+Shift+S` or **Save quote to CopyTo** in the
   selection context menu.
 - Append quotes to a local `YYYY-MM-DD.md` daily note.
+- Add, edit, or remove commentary from saved quote cards.
 - Queue captures safely when folder permission needs attention.
 - Rebuild the dashboard feed from the Markdown files on disk.
 
