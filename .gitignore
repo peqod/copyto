@@ -25,3 +25,4 @@ desktop.ini
 # Local scratch
 scratch/
 *.local.md
+/test_vault/
