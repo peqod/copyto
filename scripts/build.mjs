@@ -4,7 +4,7 @@
 // content script needs IIFE, and the dashboard is an HTML entry. Each writes
 // into the same dist/ with emptyOutDir disabled, so dist/ is cleaned once here.
 
-import { rm, mkdir, cp } from 'node:fs/promises';
+import { rm, mkdir, cp, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { build } from 'vite';
 
@@ -30,5 +30,18 @@ for (const configFile of configs) {
 }
 
 if (!watch) {
+  await assertRelativeDashboardAssets(resolve(dist, 'dashboard/index.html'));
   console.log('\nBuilt to dist/. Load it unpacked at chrome://extensions.');
+}
+
+async function assertRelativeDashboardAssets(indexPath) {
+  const html = await readFile(indexPath, 'utf8');
+  for (const asset of ['./index.js', './index.css']) {
+    if (!html.includes(`\"${asset}\"`)) {
+      throw new Error(`Dashboard build must reference ${asset} relative to dashboard/index.html`);
+    }
+  }
+  if (/\b(?:src|href)=["']\/index\.(?:js|css)["']/u.test(html)) {
+    throw new Error('Dashboard build contains root-relative assets and would open as a blank page');
+  }
 }
