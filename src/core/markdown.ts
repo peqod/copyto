@@ -1,10 +1,17 @@
 import { MARKER_PREFIX } from './format';
+import { normalizeCommentary } from './artifact';
 import type { QuoteArtifact } from './artifact';
 
 export interface ParsedDailyNote {
   quotes: QuoteArtifact[];
   malformedBlocks: number;
 }
+
+export type CommentaryReplacement =
+  | { status: 'updated'; content: string }
+  | { status: 'unchanged'; content: string }
+  | { status: 'missing'; content: string }
+  | { status: 'malformed'; content: string };
 
 export function startMarker(artifact: QuoteArtifact): string {
   return `<!-- ${MARKER_PREFIX}:start v=${artifact.formatVersion} id=${artifact.id} type=quote collection=${artifact.collectionId} -->`;
@@ -24,15 +31,24 @@ export function serializeQuote(artifact: QuoteArtifact, newline = '\n'): string 
   const sourceTitle = escapeLinkLabel(artifact.sourceTitle);
   const sourceUrl = escapeLinkDestination(artifact.sourceUrl);
 
-  return [
+  const lines = [
     startMarker(artifact),
     `<!-- ${MARKER_PREFIX}:meta ${encodeMetadata(metadata)} -->`,
     quote,
     '',
     `Source: [${sourceTitle}](<${sourceUrl}>)`,
     `Captured: ${artifact.capturedAt}`,
-    endMarker(artifact.id),
-  ].join(newline);
+  ];
+  if (artifact.commentary !== null) {
+    lines.push(
+      '',
+      '**Commentary**',
+      '',
+      ...artifact.commentary.replace(/\r\n?/gu, '\n').split('\n'),
+    );
+  }
+  lines.push(endMarker(artifact.id));
+  return lines.join(newline);
 }
 
 export function appendQuoteToDailyNote(
@@ -85,7 +101,17 @@ export function parseDailyNote(content: string): ParsedDailyNote {
         else break;
       }
       if (quoteLines.length === 0) throw new Error('Missing quote');
-      quotes.push({ ...metadata, text: quoteLines.join('\n') });
+      const commentaryHeading = lines.findIndex(
+        (line, candidate) =>
+          candidate >= index + 2 && candidate < endIndex && line === '**Commentary**',
+      );
+      let commentary: string | null = null;
+      if (commentaryHeading >= 0) {
+        const commentaryStart =
+          lines[commentaryHeading + 1] === '' ? commentaryHeading + 2 : commentaryHeading + 1;
+        commentary = normalizeCommentary(lines.slice(commentaryStart, endIndex).join('\n'));
+      }
+      quotes.push({ ...metadata, commentary, text: quoteLines.join('\n') });
     } catch {
       malformedBlocks += 1;
     }
@@ -94,6 +120,49 @@ export function parseDailyNote(content: string): ParsedDailyNote {
   }
 
   return { quotes, malformedBlocks };
+}
+
+export function replaceCommentaryInDailyNote(
+  content: string,
+  artifactId: string,
+  commentary: string | null,
+): CommentaryReplacement {
+  const lines = linesWithOffsets(content);
+  const matchingStarts = lines.filter((line) => parseStartMarker(line.value)?.id === artifactId);
+  if (matchingStarts.length === 0) return { status: 'missing', content };
+  if (matchingStarts.length !== 1) return { status: 'malformed', content };
+
+  const start = matchingStarts[0];
+  if (!start) return { status: 'missing', content };
+  const startIndex = lines.indexOf(start);
+  const nextStartIndex = lines.findIndex(
+    (line, index) => index > startIndex && parseStartMarker(line.value) !== null,
+  );
+  const endIndex = lines.findIndex(
+    (line, index) =>
+      index > startIndex &&
+      (nextStartIndex < 0 || index < nextStartIndex) &&
+      line.value === endMarker(artifactId),
+  );
+  if (endIndex < 0) return { status: 'malformed', content };
+
+  const end = lines[endIndex];
+  if (!end) return { status: 'malformed', content };
+  const existingBlock = content.slice(start.start, end.contentEnd);
+  const parsed = parseDailyNote(existingBlock);
+  const artifact = parsed.quotes[0];
+  if (parsed.malformedBlocks !== 0 || parsed.quotes.length !== 1 || artifact?.id !== artifactId) {
+    return { status: 'malformed', content };
+  }
+
+  const normalized = commentary === null ? null : normalizeCommentary(commentary);
+  if (artifact.commentary === normalized) return { status: 'unchanged', content };
+  const newline = existingBlock.includes('\r\n') ? '\r\n' : '\n';
+  const replacement = serializeQuote({ ...artifact, commentary: normalized }, newline);
+  return {
+    status: 'updated',
+    content: content.slice(0, start.start) + replacement + content.slice(end.contentEnd),
+  };
 }
 
 function parseStartMarker(line: string): { id: string } | null {
@@ -133,10 +202,33 @@ function isQuoteMetadata(value: unknown): value is Omit<QuoteArtifact, 'text'> {
     typeof artifact.contentHash === 'string' &&
     artifact.license === null &&
     artifact.publish === null &&
-    artifact.commentary === null &&
+    (artifact.commentary === null || typeof artifact.commentary === 'string') &&
     artifact.inReplyTo === null &&
     artifact.replyDepth === 0
   );
+}
+
+interface LineWithOffsets {
+  value: string;
+  start: number;
+  contentEnd: number;
+}
+
+function linesWithOffsets(content: string): LineWithOffsets[] {
+  const lines: LineWithOffsets[] = [];
+  let start = 0;
+  while (start < content.length) {
+    const newline = content.indexOf('\n', start);
+    const lineEnd = newline < 0 ? content.length : newline;
+    const contentEnd = lineEnd > start && content[lineEnd - 1] === '\r' ? lineEnd - 1 : lineEnd;
+    lines.push({ value: content.slice(start, contentEnd), start, contentEnd });
+    if (newline < 0) return lines;
+    start = newline + 1;
+  }
+  if (content.length === 0 || content.endsWith('\n')) {
+    lines.push({ value: '', start: content.length, contentEnd: content.length });
+  }
+  return lines;
 }
 
 function escapeLinkLabel(value: string): string {

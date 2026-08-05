@@ -1,7 +1,7 @@
-import type { FeedProjection, PendingCapture } from './artifact';
+import type { FeedProjection, VaultOperation } from './artifact';
 
 const DATABASE_NAME = 'copyto';
-const DATABASE_VERSION = 1;
+const DATABASE_VERSION = 2;
 const SETTINGS_STORE = 'settings';
 const QUEUE_STORE = 'queue';
 const FEED_STORE = 'feed';
@@ -15,13 +15,14 @@ interface SettingRecord {
 export interface CopyToStore {
   getSetting<T>(key: string): Promise<T | undefined>;
   setSetting(key: string, value: unknown): Promise<void>;
-  enqueue(capture: PendingCapture): Promise<void>;
-  claimNext(ownerNow?: number): Promise<PendingCapture | undefined>;
+  enqueue(operation: VaultOperation): Promise<void>;
+  claimNext(ownerNow?: number): Promise<VaultOperation | undefined>;
   release(id: string, error: string): Promise<void>;
   complete(id: string): Promise<void>;
   countPending(): Promise<number>;
-  listPending(): Promise<PendingCapture[]>;
+  listPending(): Promise<VaultOperation[]>;
   putFeed(item: FeedProjection): Promise<void>;
+  updateFeedCommentary(id: string, commentary: string | null): Promise<void>;
   replaceFeed(items: FeedProjection[]): Promise<void>;
   listFeed(): Promise<FeedProjection[]>;
 }
@@ -53,32 +54,32 @@ export class CopyToDatabase implements CopyToStore {
     await completed(transaction);
   }
 
-  async enqueue(capture: PendingCapture): Promise<void> {
+  async enqueue(operation: VaultOperation): Promise<void> {
     const database = await this.#open();
     const transaction = database.transaction(QUEUE_STORE, 'readwrite');
-    transaction.objectStore(QUEUE_STORE).put(capture);
+    transaction.objectStore(QUEUE_STORE).put(operation);
     await completed(transaction);
   }
 
-  async claimNext(ownerNow = Date.now()): Promise<PendingCapture | undefined> {
+  async claimNext(ownerNow = Date.now()): Promise<VaultOperation | undefined> {
     const database = await this.#open();
     const transaction = database.transaction(QUEUE_STORE, 'readwrite');
     const store = transaction.objectStore(QUEUE_STORE);
-    const captures = await request<PendingCapture[]>(store.getAll());
-    captures.sort((left, right) => left.enqueuedAt.localeCompare(right.enqueuedAt));
-    const capture = captures.find(
+    const operations = await request<VaultOperation[]>(store.getAll());
+    operations.sort(compareOperations);
+    const operation = operations.find(
       (candidate) => candidate.state === 'pending' || (candidate.leaseUntil ?? 0) <= ownerNow,
     );
-    if (!capture) {
+    if (!operation) {
       await completed(transaction);
       return undefined;
     }
 
-    const claimed: PendingCapture = {
-      ...capture,
+    const claimed: VaultOperation = {
+      ...operation,
       state: 'writing',
       leaseUntil: ownerNow + WRITE_LEASE_MS,
-      attempts: capture.attempts + 1,
+      attempts: operation.attempts + 1,
     };
     store.put(claimed);
     await completed(transaction);
@@ -89,14 +90,14 @@ export class CopyToDatabase implements CopyToStore {
     const database = await this.#open();
     const transaction = database.transaction(QUEUE_STORE, 'readwrite');
     const store = transaction.objectStore(QUEUE_STORE);
-    const capture = await request<PendingCapture | undefined>(store.get(id));
-    if (capture) {
+    const operation = await request<VaultOperation | undefined>(store.get(id));
+    if (operation) {
       store.put({
-        ...capture,
+        ...operation,
         state: 'pending',
         leaseUntil: null,
         lastError: error,
-      } satisfies PendingCapture);
+      } satisfies VaultOperation);
     }
     await completed(transaction);
   }
@@ -116,18 +117,29 @@ export class CopyToDatabase implements CopyToStore {
     return count;
   }
 
-  async listPending(): Promise<PendingCapture[]> {
+  async listPending(): Promise<VaultOperation[]> {
     const database = await this.#open();
     const transaction = database.transaction(QUEUE_STORE, 'readonly');
-    const captures = await request<PendingCapture[]>(transaction.objectStore(QUEUE_STORE).getAll());
+    const operations = await request<VaultOperation[]>(
+      transaction.objectStore(QUEUE_STORE).getAll(),
+    );
     await completed(transaction);
-    return captures.sort((left, right) => left.enqueuedAt.localeCompare(right.enqueuedAt));
+    return operations.sort(compareOperations);
   }
 
   async putFeed(item: FeedProjection): Promise<void> {
     const database = await this.#open();
     const transaction = database.transaction(FEED_STORE, 'readwrite');
     transaction.objectStore(FEED_STORE).put(item);
+    await completed(transaction);
+  }
+
+  async updateFeedCommentary(id: string, commentary: string | null): Promise<void> {
+    const database = await this.#open();
+    const transaction = database.transaction(FEED_STORE, 'readwrite');
+    const store = transaction.objectStore(FEED_STORE);
+    const item = await request<FeedProjection | undefined>(store.get(id));
+    if (item) store.put({ ...item, commentary } satisfies FeedProjection);
     await completed(transaction);
   }
 
@@ -158,7 +170,7 @@ export class CopyToDatabase implements CopyToStore {
   #open(): Promise<IDBDatabase> {
     this.#databasePromise ??= new Promise((resolve, reject) => {
       const opening = this.#factory.open(this.#name, DATABASE_VERSION);
-      opening.onupgradeneeded = () => {
+      opening.onupgradeneeded = (event) => {
         const database = opening.result;
         if (!database.objectStoreNames.contains(SETTINGS_STORE)) {
           database.createObjectStore(SETTINGS_STORE, { keyPath: 'key' });
@@ -168,6 +180,12 @@ export class CopyToDatabase implements CopyToStore {
         }
         if (!database.objectStoreNames.contains(FEED_STORE)) {
           database.createObjectStore(FEED_STORE, { keyPath: 'id' });
+        }
+        if (event.oldVersion < 2) {
+          const transaction = opening.transaction;
+          if (!transaction) throw new Error('CopyTo database upgrade has no transaction');
+          migrateQueueToVersion2(transaction.objectStore(QUEUE_STORE));
+          migrateFeedToVersion2(transaction.objectStore(FEED_STORE));
         }
       };
       opening.onsuccess = () => resolve(opening.result);
@@ -195,4 +213,32 @@ function completed(transaction: IDBTransaction): Promise<void> {
     transaction.onabort = () =>
       reject(transaction.error ?? new Error('IndexedDB transaction aborted'));
   });
+}
+
+function compareOperations(left: VaultOperation, right: VaultOperation): number {
+  return left.enqueuedAt.localeCompare(right.enqueuedAt) || left.id.localeCompare(right.id);
+}
+
+function migrateQueueToVersion2(store: IDBObjectStore): void {
+  const cursorRequest = store.openCursor();
+  cursorRequest.onsuccess = () => {
+    const cursor = cursorRequest.result;
+    if (!cursor) return;
+    const value = cursor.value as Record<string, unknown>;
+    if (value.type === undefined && value.artifact !== undefined) {
+      cursor.update({ ...value, version: 1, type: 'append-artifact' });
+    }
+    cursor.continue();
+  };
+}
+
+function migrateFeedToVersion2(store: IDBObjectStore): void {
+  const cursorRequest = store.openCursor();
+  cursorRequest.onsuccess = () => {
+    const cursor = cursorRequest.result;
+    if (!cursor) return;
+    const value = cursor.value as Record<string, unknown>;
+    if (value.commentary === undefined) cursor.update({ ...value, commentary: null });
+    cursor.continue();
+  };
 }

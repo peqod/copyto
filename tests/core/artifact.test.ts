@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createQuoteArtifact,
   localDateFileName,
+  normalizeCommentary,
   normalizeQuote,
   validHttpUrl,
 } from '../../src/core/artifact';
@@ -40,5 +41,7 @@ describe('quote artifacts', () => {
     expect(validHttpUrl('https://example.com/a b')).toBe('https://example.com/a%20b');
     expect(validHttpUrl('chrome://extensions')).toBeNull();
     expect(normalizeQuote('\r\n hello \r\n')).toBe('hello');
+    expect(normalizeCommentary('  First\r\nZażółć  ')).toBe('First\nZażółć');
+    expect(normalizeCommentary(' \r\n ')).toBeNull();
   });
 });

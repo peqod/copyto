@@ -32,7 +32,7 @@ export interface QuoteArtifact {
   contentHash: string;
   license: null;
   publish: null;
-  commentary: null;
+  commentary: string | null;
   inReplyTo: null;
   replyDepth: 0;
   text: string;
@@ -45,16 +45,39 @@ export interface SelectionCapture {
   sourceCanonical: string;
 }
 
-export interface PendingCapture {
+export type VaultOperationState = 'pending' | 'writing';
+
+export interface AppendArtifactOperation {
+  version: 1;
+  type: 'append-artifact';
   id: string;
   artifact: QuoteArtifact;
   targetFileName: string;
   enqueuedAt: string;
-  state: 'pending' | 'writing';
+  state: VaultOperationState;
   leaseUntil: number | null;
   attempts: number;
   lastError: string | null;
 }
+
+export interface UpdateCommentaryOperation {
+  version: 1;
+  type: 'update-commentary';
+  id: string;
+  artifactId: string;
+  commentary: string | null;
+  targetFileName: string;
+  enqueuedAt: string;
+  state: VaultOperationState;
+  leaseUntil: number | null;
+  attempts: number;
+  lastError: string | null;
+}
+
+export type VaultOperation = AppendArtifactOperation | UpdateCommentaryOperation;
+
+/** @deprecated Use AppendArtifactOperation. Retained for v1 API compatibility. */
+export type PendingCapture = AppendArtifactOperation;
 
 export interface FeedProjection {
   id: string;
@@ -64,6 +87,7 @@ export interface FeedProjection {
   sourceUrl: string;
   sourceTitle: string;
   text: string;
+  commentary: string | null;
   fileName: string;
 }
 
@@ -102,6 +126,7 @@ export function projectionFromArtifact(artifact: QuoteArtifact, fileName: string
     sourceUrl: artifact.sourceUrl,
     sourceTitle: artifact.sourceTitle,
     text: artifact.text,
+    commentary: artifact.commentary,
     fileName,
   };
 }
@@ -141,6 +166,10 @@ export async function createQuoteArtifact(
 
 export function normalizeQuote(value: string): string {
   return value.replace(/\r\n?/g, '\n').trim();
+}
+
+export function normalizeCommentary(value: string): string | null {
+  return value.replace(/\r\n?/g, '\n').trim() || null;
 }
 
 export function validHttpUrl(value: string): string | null {

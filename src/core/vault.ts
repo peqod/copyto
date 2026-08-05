@@ -1,12 +1,15 @@
 import {
   INBOX_COLLECTION,
+  normalizeCommentary,
   projectionFromArtifact,
+  type AppendArtifactOperation,
   type FeedProjection,
-  type PendingCapture,
   type QuoteArtifact,
+  type UpdateCommentaryOperation,
+  type VaultOperation,
 } from './artifact';
 import { database, type CopyToStore } from './database';
-import { appendQuoteToDailyNote, parseDailyNote } from './markdown';
+import { appendQuoteToDailyNote, parseDailyNote, replaceCommentaryInDailyNote } from './markdown';
 
 const VAULT_HANDLE_KEY = 'vaultHandle';
 const AUTHOR_ID_KEY = 'authorId';
@@ -65,11 +68,14 @@ export async function requestVaultPermission(
   return handle.requestPermission({ mode: 'readwrite' });
 }
 
-export function drainPendingCaptures(store: CopyToStore = database): Promise<DrainResult> {
-  return withVaultLock(() => drainPendingCapturesUnlocked(store));
+export function drainVaultOperations(store: CopyToStore = database): Promise<DrainResult> {
+  return withVaultLock(() => drainVaultOperationsUnlocked(store));
 }
 
-async function drainPendingCapturesUnlocked(store: CopyToStore): Promise<DrainResult> {
+/** @deprecated Use drainVaultOperations. */
+export const drainPendingCaptures = drainVaultOperations;
+
+async function drainVaultOperationsUnlocked(store: CopyToStore): Promise<DrainResult> {
   const handle = await getVaultHandle(store);
   const initialPending = await store.countPending();
   if (!handle) {
@@ -100,16 +106,15 @@ async function drainPendingCapturesUnlocked(store: CopyToStore): Promise<DrainRe
 
   let saved = 0;
   while (true) {
-    const capture = await store.claimNext();
-    if (!capture) break;
+    const operation = await store.claimNext();
+    if (!operation) break;
     try {
-      await writeQuote(handle, capture.artifact, capture.targetFileName);
-      await store.putFeed(projectionFromArtifact(capture.artifact, capture.targetFileName));
-      await store.complete(capture.id);
+      await applyVaultOperation(handle, operation, store);
+      await store.complete(operation.id);
       saved += 1;
     } catch (error) {
       const message = errorMessage(error);
-      await store.release(capture.id, message);
+      await store.release(operation.id, message);
       return {
         saved,
         pending: await store.countPending(),
@@ -152,6 +157,35 @@ export async function writeQuote(
   return true;
 }
 
+export async function updateCommentary(
+  directory: FileSystemDirectoryHandle,
+  artifactId: string,
+  fileName: string,
+  commentary: string | null,
+): Promise<boolean> {
+  const fileHandle = await directory.getFileHandle(fileName);
+  const file = await fileHandle.getFile();
+  const existing = await file.text();
+  const update = replaceCommentaryInDailyNote(existing, artifactId, commentary);
+  if (update.status === 'missing') {
+    throw new Error(`Quote ${artifactId} was not found in ${fileName}`);
+  }
+  if (update.status === 'malformed') {
+    throw new Error(`Quote ${artifactId} is malformed in ${fileName}`);
+  }
+  if (update.status === 'unchanged') return false;
+
+  const writable = await fileHandle.createWritable();
+  try {
+    await writable.write(update.content);
+    await writable.close();
+  } catch (error) {
+    await writable.abort().catch(() => undefined);
+    throw error;
+  }
+  return true;
+}
+
 export function reconcileFeed(
   directory: FileSystemDirectoryHandle,
   store: CopyToStore = database,
@@ -181,12 +215,42 @@ async function reconcileFeedUnlocked(
   return { quotes, malformedBlocks };
 }
 
-export function pendingCapture(artifact: QuoteArtifact, targetFileName: string): PendingCapture {
+export function appendArtifactOperation(
+  artifact: QuoteArtifact,
+  targetFileName: string,
+): AppendArtifactOperation {
   return {
+    version: 1,
+    type: 'append-artifact',
     id: artifact.id,
     artifact,
     targetFileName,
     enqueuedAt: artifact.capturedAt,
+    state: 'pending',
+    leaseUntil: null,
+    attempts: 0,
+    lastError: null,
+  };
+}
+
+/** @deprecated Use appendArtifactOperation. */
+export const pendingCapture = appendArtifactOperation;
+
+export function commentaryUpdateOperation(
+  artifactId: string,
+  targetFileName: string,
+  commentary: string | null,
+  now = new Date(),
+  id = crypto.randomUUID(),
+): UpdateCommentaryOperation {
+  return {
+    version: 1,
+    type: 'update-commentary',
+    id,
+    artifactId,
+    targetFileName,
+    commentary: commentary === null ? null : normalizeCommentary(commentary),
+    enqueuedAt: now.toISOString(),
     state: 'pending',
     leaseUntil: null,
     attempts: 0,
@@ -222,6 +286,28 @@ async function createAuthorIdIfMissing(store: CopyToStore): Promise<string> {
   await store.setSetting(AUTHOR_ID_KEY, authorId);
   await store.setSetting(COLLECTION_KEY, INBOX_COLLECTION);
   return authorId;
+}
+
+async function applyVaultOperation(
+  handle: FileSystemDirectoryHandle,
+  operation: VaultOperation,
+  store: CopyToStore,
+): Promise<void> {
+  switch (operation.type) {
+    case 'append-artifact':
+      await writeQuote(handle, operation.artifact, operation.targetFileName);
+      await store.putFeed(projectionFromArtifact(operation.artifact, operation.targetFileName));
+      return;
+    case 'update-commentary':
+      await updateCommentary(
+        handle,
+        operation.artifactId,
+        operation.targetFileName,
+        operation.commentary,
+      );
+      await store.updateFeedCommentary(operation.artifactId, operation.commentary);
+      return;
+  }
 }
 
 async function withVaultLock<T>(operation: () => Promise<T>): Promise<T> {
