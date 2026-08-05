@@ -3,13 +3,17 @@
   import { normalizeCommentary, type FeedProjection, type RuntimeMessage } from '../core/artifact';
   import { database } from '../core/database';
   import {
+    clearCaptureFailure,
     commentaryUpdateOperation,
     drainVaultOperations,
     getVaultHandle,
+    readCaptureFailure,
     reconcileFeed,
     requestVaultPermission,
     setVaultHandle,
     vaultPermission,
+    type CaptureFailure,
+    type CaptureStage,
   } from '../core/vault';
 
   let loading = true;
@@ -23,6 +27,16 @@
   let editingId: string | null = null;
   let commentaryDraft = '';
   let savingId: string | null = null;
+  let captureFailure: CaptureFailure | undefined;
+
+  /** What went wrong, in the user's terms rather than the call stack's. */
+  const failureHeadings: Record<CaptureStage, string> = {
+    shortcut: 'The keyboard shortcut could not capture that page',
+    'context-menu': 'The context menu could not capture that page',
+    save: 'That selection could not be saved',
+    write: 'A quote could not be written to your vault',
+    resume: 'Queued work could not be finished',
+  };
 
   onMount(() => {
     const listener = (message: RuntimeMessage) => {
@@ -47,6 +61,7 @@
   async function refresh(): Promise<void> {
     error = '';
     warning = '';
+    captureFailure = await readCaptureFailure(database);
     vault = await getVaultHandle(database);
     pending = await database.countPending();
     if (!vault) {
@@ -107,6 +122,12 @@
         ' could not be indexed. Your files were not changed.';
     }
     if (pending === 0) await chrome.action.setBadgeText({ text: '' });
+  }
+
+  async function dismissFailure(): Promise<void> {
+    captureFailure = undefined;
+    await clearCaptureFailure(database);
+    await chrome.action.setBadgeText({ text: pending > 0 ? String(pending) : '' });
   }
 
   function editThought(quote: FeedProjection): void {
@@ -175,6 +196,22 @@
 </header>
 
 <main>
+  {#if captureFailure}
+    <section class="failure" role="alert">
+      <p class="eyebrow">Last capture failed</p>
+      <h2>{failureHeadings[captureFailure.stage]}</h2>
+      <p class="failure-message">{captureFailure.message}</p>
+      {#if captureFailure.stage === 'shortcut'}
+        <p>
+          Chrome may not have assigned Ctrl+Shift+S to CopyTo. Check what it is bound to at
+          <code>chrome://extensions/shortcuts</code>.
+        </p>
+      {/if}
+      <p class="muted">{displayDate(captureFailure.at)}</p>
+      <button class="secondary" onclick={dismissFailure}>Dismiss</button>
+    </section>
+  {/if}
+
   {#if loading}
     <p class="muted">Opening your vault…</p>
   {:else if permission === 'missing'}
@@ -350,6 +387,34 @@
     border-radius: 0.8rem;
     background: #fffdf8;
   }
+  .failure {
+    margin-bottom: 1.5rem;
+    border: 1px solid #e3b4ae;
+    border-left: 4px solid #b91c1c;
+    border-radius: 0.65rem;
+    padding: 1.25rem 1.5rem;
+    background: #fce6e3;
+    color: #6f231c;
+  }
+  .failure h2 {
+    margin-bottom: 0.5rem;
+    font-size: 1.05rem;
+  }
+  .failure .eyebrow {
+    color: #8d2820;
+  }
+  .failure-message {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.85rem;
+    overflow-wrap: anywhere;
+  }
+  .failure code {
+    font-size: 0.85rem;
+  }
+  .failure .muted {
+    margin-bottom: 0.8rem;
+    font-size: 0.8rem;
+  }
   .setup {
     max-width: 38rem;
   }
@@ -519,6 +584,20 @@
     .thought-editor textarea {
       border-color: #55564e;
       background: #191a18;
+    }
+    .failure {
+      border-color: #6b3a34;
+      border-left-color: #d9534a;
+      background: #2b1e1c;
+      color: #f2cfca;
+    }
+    .failure .eyebrow,
+    .failure .muted {
+      color: #e0a49c;
+    }
+    .failure .secondary {
+      border-color: #7a4a43;
+      color: #f2cfca;
     }
   }
 </style>

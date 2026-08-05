@@ -20,4 +20,9 @@ const capture: SelectionCapture = {
   sourceCanonical,
 };
 const message: RuntimeMessage = { type: 'capture:selection', capture };
-void chrome.runtime.sendMessage(message).catch(() => undefined);
+// A rejected send means the service worker never received the selection. This
+// is the only place the failure is observable, so it is logged where the user
+// is already looking: the console of the page they were reading.
+void chrome.runtime.sendMessage(message).catch((error: unknown) => {
+  console.warn('CopyTo could not reach the extension. The quote was not saved.', error);
+});

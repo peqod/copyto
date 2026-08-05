@@ -14,6 +14,7 @@ import { appendQuoteToDailyNote, parseDailyNote, replaceCommentaryInDailyNote } 
 const VAULT_HANDLE_KEY = 'vaultHandle';
 const AUTHOR_ID_KEY = 'authorId';
 const COLLECTION_KEY = 'collection';
+const CAPTURE_FAILURE_KEY = 'lastCaptureFailure';
 const DAILY_NOTE_PATTERN = /^\d{4}-\d{2}-\d{2}\.md$/u;
 const VAULT_LOCK_NAME = 'copyto-vault-writes';
 let fallbackVaultLock: Promise<void> = Promise.resolve();
@@ -31,6 +32,25 @@ export interface ReconcileResult {
   quotes: FeedProjection[];
   malformedBlocks: number;
 }
+
+/**
+ * A capture that never reached the vault. The service worker has no user
+ * interface, and its badge is invisible while the extension sits unpinned in
+ * the overflow menu, so a failure is written down and shown by the dashboard
+ * instead of announced once and lost.
+ */
+export interface CaptureFailure {
+  stage: CaptureStage;
+  message: string;
+  at: string;
+}
+
+/**
+ * Where in the capture chain the failure happened. The shortcut and the
+ * context menu are separate code paths and fail independently, so they are
+ * recorded separately.
+ */
+export type CaptureStage = 'shortcut' | 'context-menu' | 'save' | 'write' | 'resume';
 
 export async function getOrCreateAuthorId(store: CopyToStore = database): Promise<string> {
   const existingPromise = authorIdPromises.get(store);
@@ -56,6 +76,29 @@ export async function setVaultHandle(
   await store.setSetting(VAULT_HANDLE_KEY, handle);
   await store.setSetting(COLLECTION_KEY, INBOX_COLLECTION);
   await store.replaceFeed([]);
+}
+
+export async function recordCaptureFailure(
+  stage: CaptureStage,
+  error: unknown,
+  store: CopyToStore = database,
+  now = new Date(),
+): Promise<void> {
+  await store.setSetting(CAPTURE_FAILURE_KEY, {
+    stage,
+    message: errorMessage(error),
+    at: now.toISOString(),
+  } satisfies CaptureFailure);
+}
+
+export async function readCaptureFailure(
+  store: CopyToStore = database,
+): Promise<CaptureFailure | undefined> {
+  return store.getSetting<CaptureFailure>(CAPTURE_FAILURE_KEY);
+}
+
+export async function clearCaptureFailure(store: CopyToStore = database): Promise<void> {
+  await store.setSetting(CAPTURE_FAILURE_KEY, undefined);
 }
 
 export async function vaultPermission(handle: FileSystemDirectoryHandle): Promise<PermissionState> {

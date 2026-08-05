@@ -4,9 +4,12 @@ import type { CopyToStore } from '../../src/core/database';
 import { parseDailyNote, serializeQuote, startMarker } from '../../src/core/markdown';
 import {
   appendArtifactOperation,
+  clearCaptureFailure,
   commentaryUpdateOperation,
   drainPendingCaptures,
   getOrCreateAuthorId,
+  readCaptureFailure,
+  recordCaptureFailure,
   reconcileFeed,
   updateCommentary,
   writeQuote,
@@ -344,5 +347,32 @@ describe('vault writes and recovery', () => {
       commentary: 'Written after append',
     });
     expect(await store.countPending()).toBe(0);
+  });
+
+  it('remembers a capture failure with its stage until it is cleared', async () => {
+    const store = new MemoryStore();
+    expect(await readCaptureFailure(store)).toBeUndefined();
+
+    await recordCaptureFailure(
+      'shortcut',
+      new Error('No active page to capture'),
+      store,
+      new Date('2026-08-05T09:00:00.000Z'),
+    );
+
+    expect(await readCaptureFailure(store)).toEqual({
+      stage: 'shortcut',
+      message: 'No active page to capture',
+      at: '2026-08-05T09:00:00.000Z',
+    });
+
+    await clearCaptureFailure(store);
+    expect(await readCaptureFailure(store)).toBeUndefined();
+  });
+
+  it('records a readable message for a thrown value that is not an Error', async () => {
+    const store = new MemoryStore();
+    await recordCaptureFailure('context-menu', 'not an error object', store);
+    expect((await readCaptureFailure(store))?.message).toBe('Unknown vault error');
   });
 });
