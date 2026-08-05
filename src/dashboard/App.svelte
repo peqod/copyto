@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { FeedProjection, RuntimeMessage } from '../core/artifact';
+  import { normalizeCommentary, type FeedProjection, type RuntimeMessage } from '../core/artifact';
   import { database } from '../core/database';
   import {
-    drainPendingCaptures,
+    commentaryUpdateOperation,
+    drainVaultOperations,
     getVaultHandle,
     reconcileFeed,
     requestVaultPermission,
@@ -19,6 +20,9 @@
   let quotes: FeedProjection[] = [];
   let warning = '';
   let error = '';
+  let editingId: string | null = null;
+  let commentaryDraft = '';
+  let savingId: string | null = null;
 
   onMount(() => {
     const listener = (message: RuntimeMessage) => {
@@ -89,7 +93,7 @@
 
   async function drainAndReconcile(): Promise<void> {
     if (!vault) return;
-    const drained = await drainPendingCaptures(database);
+    const drained = await drainVaultOperations(database);
     pending = drained.pending;
     if (drained.error) error = drained.error;
     const reconciled = await reconcileFeed(vault, database);
@@ -103,6 +107,33 @@
         ' could not be indexed. Your files were not changed.';
     }
     if (pending === 0) await chrome.action.setBadgeText({ text: '' });
+  }
+
+  function editThought(quote: FeedProjection): void {
+    editingId = quote.id;
+    commentaryDraft = quote.commentary ?? '';
+  }
+
+  function cancelThought(): void {
+    editingId = null;
+    commentaryDraft = '';
+  }
+
+  async function saveThought(quote: FeedProjection): Promise<void> {
+    savingId = quote.id;
+    error = '';
+    try {
+      await database.enqueue(
+        commentaryUpdateOperation(quote.id, quote.fileName, normalizeCommentary(commentaryDraft)),
+      );
+      cancelThought();
+      await drainAndReconcile();
+      if (pending > 0 && error) error = `Your thought is queued safely. ${error}`;
+    } catch (cause) {
+      error = messageFor(cause);
+    } finally {
+      savingId = null;
+    }
   }
 
   function displayDate(value: string): string {
@@ -191,6 +222,38 @@
         {#each quotes as quote (quote.id)}
           <article>
             <blockquote>{quote.text}</blockquote>
+            {#if editingId === quote.id}
+              <div class="thought-editor">
+                <label for={'thought-' + quote.id}>Thought</label>
+                <textarea
+                  id={'thought-' + quote.id}
+                  bind:value={commentaryDraft}
+                  rows="5"
+                  placeholder="What did this make you think?"
+                  disabled={savingId === quote.id}
+                ></textarea>
+                <div class="thought-actions">
+                  <button onclick={() => saveThought(quote)} disabled={savingId === quote.id}
+                    >{savingId === quote.id ? 'Saving…' : 'Save'}</button
+                  >
+                  <button class="secondary" onclick={cancelThought} disabled={savingId === quote.id}
+                    >Cancel</button
+                  >
+                </div>
+              </div>
+            {:else}
+              {#if quote.commentary !== null}
+                <section class="commentary" aria-label="Commentary">
+                  <h3>Commentary</h3>
+                  <p>{quote.commentary}</p>
+                </section>
+              {/if}
+              <div class="thought-actions">
+                <button class="thought-control" onclick={() => editThought(quote)}
+                  >{quote.commentary === null ? 'Add thought' : 'Edit thought'}</button
+                >
+              </div>
+            {/if}
             <footer>
               <a href={quote.sourceUrl} target="_blank" rel="noreferrer noopener"
                 >{quote.sourceTitle}</a
@@ -269,6 +332,12 @@
     background: transparent;
     color: #49443c;
   }
+  button.thought-control {
+    padding: 0.35rem 0;
+    background: transparent;
+    color: #285941;
+    font-size: 0.82rem;
+  }
   button:disabled {
     cursor: wait;
     opacity: 0.65;
@@ -333,6 +402,47 @@
     font:
       1.08rem/1.65 Georgia,
       serif;
+  }
+  .commentary,
+  .thought-editor {
+    margin: 0 0 1rem 1rem;
+    border-left: 3px solid #d8b97e;
+    padding-left: 1rem;
+  }
+  .commentary h3,
+  .thought-editor label {
+    display: block;
+    margin: 0 0 0.35rem;
+    font-size: 0.78rem;
+    font-weight: 750;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .commentary p {
+    margin: 0;
+    white-space: pre-wrap;
+  }
+  .thought-editor textarea {
+    width: 100%;
+    resize: vertical;
+    border: 1px solid #cbc4b7;
+    border-radius: 0.4rem;
+    padding: 0.65rem;
+    background: #fff;
+    color: inherit;
+    font: inherit;
+  }
+  .thought-actions {
+    display: flex;
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+  }
+  .thought-editor .thought-actions {
+    margin: 0.6rem 0 0;
+  }
+  .thought-actions button:not(.thought-control) {
+    padding: 0.45rem 0.75rem;
+    font-size: 0.82rem;
   }
   article footer {
     display: grid;
@@ -402,6 +512,13 @@
     }
     article a {
       color: #9bc7ad;
+    }
+    button.thought-control {
+      color: #9bc7ad;
+    }
+    .thought-editor textarea {
+      border-color: #55564e;
+      background: #191a18;
     }
   }
 </style>

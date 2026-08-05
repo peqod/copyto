@@ -7,7 +7,7 @@ import {
 } from '../core/artifact';
 import { FORMAT_VERSION } from '../core/format';
 import { database } from '../core/database';
-import { drainPendingCaptures, getOrCreateAuthorId, pendingCapture } from '../core/vault';
+import { appendArtifactOperation, drainVaultOperations, getOrCreateAuthorId } from '../core/vault';
 
 const QUOTE_MENU_ID = 'copyto-save-quote';
 let badgeRevision = 0;
@@ -89,8 +89,8 @@ async function saveSelection(capture: Parameters<typeof createQuoteArtifact>[0])
     const now = new Date();
     const authorId = await getOrCreateAuthorId(database);
     const artifact = await createQuoteArtifact({ ...capture, text, sourceUrl }, authorId, now);
-    await database.enqueue(pendingCapture(artifact, localDateFileName(now)));
-    const result = await drainPendingCaptures(database);
+    await database.enqueue(appendArtifactOperation(artifact, localDateFileName(now)));
+    const result = await drainVaultOperations(database);
     if (result.pending > 0 || result.error) {
       await showPending(result.pending);
       await openDashboard();
@@ -106,7 +106,7 @@ async function saveSelection(capture: Parameters<typeof createQuoteArtifact>[0])
 
 async function resumePendingCaptures(): Promise<void> {
   try {
-    const result = await drainPendingCaptures(database);
+    const result = await drainVaultOperations(database);
     if (result.pending > 0) await showPending(result.pending);
   } catch (error) {
     console.error('CopyTo could not resume pending captures.', error);
